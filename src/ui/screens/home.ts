@@ -20,7 +20,7 @@ const heroHtml = (): string => {
   for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) bg += cell(r, c, HOLES.some(([a, b]) => a === r && b === c) ? '#8d7b72' : (r + c) & 1 ? '#f6efe7' : '#fffdf9');
   const ps = HERO.map(
     (h, i) =>
-      `<g class="hero-piece" style="--k:${i}" transform="translate(${h.at[1]} ${h.at[0]})">${pieceSvg(h.cells, colorOf(h.type)).replace(/^<svg[^>]*>/, '<g>').replace(/<\/svg>$/, '</g>')}</g>`,
+      `<g transform="translate(${h.at[1]} ${h.at[0]})"><g class="hero-piece" style="--k:${i}">${pieceSvg(h.cells, colorOf(h.type)).replace(/^<svg[^>]*>/, '<g>').replace(/<\/svg>$/, '</g>')}</g></g>`,
   ).join('');
   return `<svg class="hero-board" viewBox="-0.2 -0.2 4.4 4.4"><rect x="-0.2" y="-0.2" width="4.4" height="4.4" rx="0.34" fill="#b9a79b"/>${bg}${ps}</svg>`;
 };
