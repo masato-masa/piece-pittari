@@ -1,0 +1,40 @@
+{
+  "name": "ピースぴったり",
+  "short_name": "ピースぴったり",
+  "start_url": "/piece-pittari/",
+  "scope": "/piece-pittari/",
+  "display": "standalone",
+  "background_color": "#f6f5ef",
+  "theme_color": "#f6f5ef",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/piece-pittari/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/piece-pittari/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/piece-pittari/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/piece-pittari/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "id": "/piece-pittari/",
+  "description": "ピースを ぜんぶ おいて、あきマスを ぴったり うめる しきつめパズル。全 40 面、答えはひとつだけ、ヒントは理由つき。",
+  "lang": "ja",
+  "categories": [
+    "games",
+    "puzzle"
+  ]
+}

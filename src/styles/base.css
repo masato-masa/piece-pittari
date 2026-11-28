@@ -1,0 +1,30 @@
+/* 共通のクロームは shared/ にある（出どころは shared-ui）。ここはこのゲームの色と外枠。 */
+@import './shared/tokens.css';
+@import './shared/chrome.css';
+
+:root {
+  --hint: #ff9d2e;
+  --star: #f3c55a;
+  --board-edge: #b9a79b; /* 盤のふち */
+  --cell: #fffdf9; /* あきマス */
+  --cell-alt: #f6efe7;
+  --hole: #8d7b72; /* 穴（使えないマス） */
+  --cell-pv: #ffe7a1; /* 置けるときの吸着の見せ方 */
+}
+
+html,
+body {
+  min-height: 100%;
+  overscroll-behavior: none;
+}
+
+.app {
+  max-width: 592px;
+  margin: 0 auto;
+}
+.star {
+  color: #e4d9d2;
+}
+.star.on {
+  color: var(--star);
+}
