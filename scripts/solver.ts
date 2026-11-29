@@ -146,3 +146,96 @@ export function randomSuccess(p: Problem, seed: number, trials: number): number 
   }
   return succ;
 }
+
+/** 乱数で置いたときの成功回数と、行き詰まったときに置けていた枚数の割合（失敗した試行の平均、千分率）。
+ *  randomSuccess と同じ乱数列なので、成功回数は一致する。 */
+export function randomStats(p: Problem, seed: number, trials: number): { succ: number; dead: number } {
+  const rnd = mulberry32(seed);
+  const inst: number[] = [];
+  p.types.forEach((t, ti) => {
+    for (let k = 0; k < t.count; k++) inst.push(ti);
+  });
+  let olo = 0;
+  let ohi = 0;
+  p.open.forEach((o, i) => {
+    if (!o) {
+      if (i < 32) olo |= 1 << i;
+      else ohi |= 1 << (i - 32);
+    }
+  });
+  let succ = 0;
+  let deadSum = 0;
+  let fails = 0;
+  const cand: Pl[] = [];
+  for (let tr = 0; tr < trials; tr++) {
+    for (let i = inst.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [inst[i], inst[j]] = [inst[j]!, inst[i]!];
+    }
+    let lo = olo;
+    let hi = ohi;
+    let placed = 0;
+    for (const t of inst) {
+      cand.length = 0;
+      for (const pl of p.types[t]!.pls) if ((lo & pl.lo) === 0 && (hi & pl.hi) === 0) cand.push(pl);
+      if (!cand.length) break;
+      const pl = cand[Math.floor(rnd() * cand.length)]!;
+      lo |= pl.lo;
+      hi |= pl.hi;
+      placed++;
+    }
+    if (placed === inst.length) succ++;
+    else {
+      fails++;
+      deadSum += placed / inst.length;
+    }
+  }
+  return { succ, dead: fails ? Math.round((deadSum / fails) * 1000) : 0 };
+}
+
+/** 最初の盤で、ちょうど 1 通りの置き方でしかおおえないマスの数（人が最初に気づく「ここしかない」の数） */
+export function forcedCells(p: Problem): number {
+  const cover = new Array<number>(p.n * p.n).fill(0);
+  for (const t of p.types) for (const pl of t.pls) for (const c of pl.cells) cover[c]!++;
+  return p.open.reduce((s, o, i) => s + (o && cover[i] === 1 ? 1 : 0), 0);
+}
+
+/** 向きの制限つきで、ピースが全部おさまるか。pieces[i] = i 番のピースが取れる向きの一覧 */
+export function solvableWith(n: number, open: boolean[], pieces: Cell[][][]): boolean {
+  const N = n * n;
+  const used = new Array<boolean>(pieces.length).fill(false);
+  const occ = open.map((o) => !o);
+  const rec = (left: number): boolean => {
+    let c = 0;
+    while (c < N && occ[c]) c++;
+    if (c >= N) return left === 0;
+    if (left === 0) return false;
+    for (let i = 0; i < pieces.length; i++) {
+      if (used[i]) continue;
+      for (const sh of pieces[i]!) {
+        const r0 = Math.floor(c / n) - sh[0]![0];
+        const c0 = (c % n) - sh[0]![1];
+        const cs: number[] = [];
+        let good = true;
+        for (const [dr, dc] of sh) {
+          const rr = r0 + dr;
+          const cc = c0 + dc;
+          if (rr < 0 || cc < 0 || rr >= n || cc >= n || occ[rr * n + cc]) {
+            good = false;
+            break;
+          }
+          cs.push(rr * n + cc);
+        }
+        if (!good) continue;
+        used[i] = true;
+        cs.forEach((x) => (occ[x] = true));
+        const r = rec(left - 1);
+        cs.forEach((x) => (occ[x] = false));
+        used[i] = false;
+        if (r) return true;
+      }
+    }
+    return false;
+  };
+  return rec(pieces.length);
+}

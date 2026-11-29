@@ -74,6 +74,10 @@ export interface LevelDef {
   succ: number;
   trials: number;
   places: number;
+  /** 最初の盤で、おおえる置き方がちょうど 1 つのマスの数（「ここしかない」の数） */
+  forced: number;
+  /** でたらめ置きが行き詰まったとき、置けていた枚数の割合（千分率） */
+  dead: number;
   diff: number;
 }
 export interface PieceDef {

@@ -3,8 +3,8 @@
 // 乱数はすべてシード（ワールド番号 + 候補番号）から決まる。
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isChiral, normalize, rotChanges, transform, cellsKey, type Cell, type LevelDef } from '../src/logic.ts';
-import { buildProblem, countA, mulberry32, placeTotal, randomSuccess } from './solver.ts';
+import { isChiral, normalize, orientsOf, rotCw, transform, cellsKey, type Cell, type LevelDef } from '../src/logic.ts';
+import { buildProblem, countA, forcedCells, mulberry32, placeTotal, randomStats, solvableWith } from './solver.ts';
 
 export interface WorldSpec {
   name: string;
@@ -17,7 +17,7 @@ export interface WorldSpec {
 export const PER_WORLD = 5;
 export const TRIALS = 3000;
 export const WORLDS: WorldSpec[] = [
-  { name: 'はじめの いっぽ', ns: [3], k: [2, 3], fill: [0.5, 1], maxMono: 1, minTypes: 2 },
+  { name: 'はじめの いっぽ', ns: [3], k: [2, 3], fill: [0.55, 1], maxMono: 0, minTypes: 2 },
   { name: 'ちいさな はこ', ns: [4], k: [3, 4], fill: [0.7, 0.95], maxMono: 0, minTypes: 3 },
   { name: 'ひろがる たな', ns: [5], k: [4, 5], fill: [0.6, 0.85], maxMono: 1, minTypes: 3 },
   { name: 'みどりの にわ', ns: [6], k: [5, 6], fill: [0.5, 0.75], maxMono: 1, minTypes: 4 },
@@ -26,6 +26,9 @@ export const WORLDS: WorldSpec[] = [
   { name: 'ながい ろうか', ns: [7, 8], k: [8, 9], fill: [0.5, 0.7], maxMono: 1, minTypes: 6 },
   { name: 'おおきな あなぐら', ns: [8], k: [9, 10], fill: [0.52, 0.7], maxMono: 1, minTypes: 6 },
 ];
+/** 導入 3 面の候補（ピース 2〜3 枚・モノミノなし）。シードが INTRO_SEED 以上のものだけがこの仕様で作られる */
+export const INTRO_SEED = 100000;
+export const INTRO: WorldSpec = { name: '導入', ns: [3], k: [2, 3], fill: [0.55, 1], maxMono: 0, minTypes: 2 };
 /** ワールド 1 の導入: 1-1 はそのまま置くだけ、1-2 は回す、1-3 は裏返す */
 export const MODES = ['none', 'rot', 'flip', 'free', 'free'] as const;
 export type Mode = (typeof MODES)[number];
@@ -160,14 +163,25 @@ export interface Cand {
   nodes: number;
   succ: number;
   places: number;
+  forced: number;
+  dead: number;
   diff: number;
 }
 
-export const diffOf = (nodes: number, succ: number, places: number): number =>
-  Math.round((Math.log10(nodes) + 0.6 * Math.log10(TRIALS / (succ + 0.5)) + 0.5 * Math.log10(places)) * 1000) / 1000;
+/** 難度 = 探索の大きさ + でたらめ置きの通りにくさ + 置き方の多さ（機械の指標）
+ *        + 「ここしかない」マスの少なさ + 行き詰まりの遅さ（人が試す手数の指標） */
+export const diffOf = (nodes: number, succ: number, places: number, forced: number, open: number, dead: number): number =>
+  Math.round(
+    (Math.log10(nodes) +
+      0.6 * Math.log10(TRIALS / (succ + 0.5)) +
+      0.5 * Math.log10(places) +
+      1.5 * (1 - forced / open) +
+      1.5 * (dead / 1000)) *
+      1000,
+  ) / 1000;
 
 export function candidate(w: number, seed: number): Cand | null {
-  const spec = WORLDS[w]!;
+  const spec = w === 0 && seed >= INTRO_SEED ? INTRO : WORLDS[w]!;
   const rnd = mulberry32(w * 100003 + seed * 7919 + 17);
   const n = pick(spec.ns, rnd);
   const K = spec.k[0] + Math.floor(rnd() * (spec.k[1] - spec.k[0] + 1));
@@ -216,36 +230,62 @@ export function candidate(w: number, seed: number): Cand | null {
   const prob = problemOf(asg, n, K);
   if (new Set(prob.types.map((t) => t.key)).size < spec.minTypes) return null;
   const { nodes } = countA(prob, 2);
-  const succ = randomSuccess(prob, seed * 31 + w, TRIALS);
+  const { succ, dead } = randomStats(prob, seed * 31 + w, TRIALS);
   const places = placeTotal(prob);
+  const forced = forcedCells(prob);
   // 文字の割り当てをでたらめにする（トレイの順が盤の位置を教えないように）
   const order = shuffle([...Array(K).keys()], rnd);
   const g = asg.map((v) => (v < 0 ? '#' : String.fromCharCode(97 + order.indexOf(v)))).join('');
   const bases: Cell[][] = [];
   for (let L = 0; L < K; L++) bases.push(shapeOfCells(cellsOf(asg, order[L]!), n));
-  return { n, g, letters: K, bases, seed, nodes, succ, places, diff: diffOf(nodes, succ, places) };
+  return { n, g, letters: K, bases, seed, nodes, succ, places, forced, dead, diff: diffOf(nodes, succ, places, forced, openN, dead) };
 }
 
-export const suits = (mode: Mode, bases: Cell[][]): boolean =>
-  mode === 'rot' ? bases.some((b) => rotChanges(b)) : mode === 'flip' ? bases.some((b) => isChiral(b)) : true;
+const rotations = (sh: Cell[]): Cell[][] => {
+  const out: Cell[][] = [];
+  let s = normalize(sh);
+  for (let i = 0; i < 4; i++) {
+    if (!out.some((o) => cellsKey(o) === cellsKey(s))) out.push(s);
+    s = rotCw(s);
+  }
+  return out;
+};
+/** 向きの制限（fixed = 最初の向きのまま / rot = 回すだけ / all = 回す・裏返す）で解けるか */
+export const solvableUnder = (c: { n: number; g: string }, init: Cell[][], kind: 'fixed' | 'rot' | 'all'): boolean =>
+  solvableWith(
+    c.n,
+    Array.from(c.g, (ch) => ch !== '#'),
+    init.map((sh) => (kind === 'fixed' ? [normalize(sh)] : kind === 'rot' ? rotations(sh) : orientsOf(sh))),
+  );
 
-/** トレイでの最初の向き（解の向きからの変換）。導入面は必要な操作だけにする */
-export function trayT(bases: Cell[][], mode: Mode, seed: number): string {
-  const rnd = mulberry32(seed * 977 + 5);
+/** トレイでの最初の向き（解の向きからの変換）。導入面は「その操作をしないと解けない」向きだけを選ぶ。作れなければ null */
+export function trayT(c: Cand, mode: Mode): string | null {
+  const bases = c.bases;
+  const rnd = mulberry32(c.seed * 977 + 5);
+  const tsOf = (ts: number[]): string => ts.join('');
+  const initOf = (ts: number[]): Cell[][] => bases.map((b, i) => transform(b, ts[i]!));
   if (mode === 'none') return bases.map(() => '0').join('');
   if (mode === 'rot') {
-    const i = bases.findIndex((b) => rotChanges(b));
-    return bases
-      .map((b, k) => {
-        if (k !== i) return '0';
-        const ok = [1, 2, 3].filter((t) => cellsKey(transform(b, t)) !== cellsKey(b));
-        return String(pick(ok, rnd));
-      })
-      .join('');
+    for (let tr = 0; tr < 300; tr++) {
+      const ts = bases.map((b) => {
+        const ok = [0, 1, 2, 3].filter((t) => t === 0 || cellsKey(transform(b, t)) !== cellsKey(b));
+        return pick(ok, rnd);
+      });
+      if (ts.every((t) => t === 0)) continue;
+      const init = initOf(ts);
+      if (!solvableUnder(c, init, 'fixed') && solvableUnder(c, init, 'rot')) return tsOf(ts);
+    }
+    return null;
   }
   if (mode === 'flip') {
-    const i = bases.findIndex((b) => isChiral(b));
-    return bases.map((_, k) => (k === i ? String(4 + Math.floor(rnd() * 4)) : String(Math.floor(rnd() * 4)))).join('');
+    const chi = bases.flatMap((b, i) => (isChiral(b) ? [i] : []));
+    const subsets = [...chi.map((i) => [i]), chi];
+    for (const sub of subsets) {
+      const ts = bases.map((_, i) => (sub.includes(i) ? 4 : 0));
+      const init = initOf(ts);
+      if (!solvableUnder(c, init, 'rot') && solvableUnder(c, init, 'all')) return tsOf(ts);
+    }
+    return null;
   }
   return bases.map(() => String(Math.floor(rnd() * 8))).join('');
 }
@@ -284,61 +324,67 @@ const level = (w: number, k: number, c: Cand): LevelDef => ({
   id: `${w + 1}-${k + 1}`,
   n: c.n,
   g: c.g,
-  t: trayT(c.bases, modeOf(w, k), c.seed),
+  t: trayT(c, modeOf(w, k))!,
   seed: c.seed,
   nodes: c.nodes,
   succ: c.succ,
   trials: TRIALS,
   places: c.places,
+  forced: c.forced,
+  dead: c.dead,
   diff: c.diff,
 });
 function main(): void {
   const t0 = Date.now();
-  const out: { name: string; n: number; levels: LevelDef[] }[] = [];
-  let prev = -Infinity;
   const POOL = Number(process.env.POOL ?? 90);
-  for (let w = 0; w < WORLDS.length; w++) {
+  const gather = (w: number, from: number, to: number, want: number): Cand[] => {
     const pool: Cand[] = [];
-    let seed = 1;
     const seen = new Set<string>();
-    while (pool.length < POOL && seed < (w === 0 ? 1500 : 5000)) {
-      const c = candidate(w, seed++);
+    for (let seed = from; seed < to && pool.length < want; seed++) {
+      const c = candidate(w, seed);
       if (!c) continue;
       const bk = `${c.n}:${boardKey(c.g, c.n)}`;
       if (seen.has(bk)) continue;
       seen.add(bk);
       pool.push(c);
     }
-    pool.sort((a, b) => a.diff - b.diff);
-    console.log(`W${w + 1} 候補 ${pool.length}（試した ${seed - 1}）diff ${pool[0]?.diff}〜${pool.at(-1)?.diff}`);
+    return pool.sort((a, b) => a.diff - b.diff);
+  };
+  const intro = gather(0, INTRO_SEED, INTRO_SEED + 3000, 400);
+  console.log(`導入の候補 ${intro.length}`);
+  const pools = WORLDS.map((_, w) => {
+    const p = gather(w, 1, w === 0 ? 1500 : 5000, POOL);
+    console.log(`W${w + 1} 候補 ${p.length} diff ${p[0]?.diff}〜${p.at(-1)?.diff}`);
+    return p;
+  });
+  // 導入 3 面: 置くだけ → 回す → 裏返す。diff が上がる順に、その操作が必要な向きを作れる候補を選ぶ
+  const introPicks: { c: Cand; mode: Mode }[] = [];
+  let prevI = -Infinity;
+  for (const mode of ['none', 'rot', 'flip'] as const) {
+    const hit = intro.find((c) => c.diff > prevI + 0.01 && trayT(c, mode) !== null && (mode === 'none' || c.bases.length >= 2));
+    if (!hit) throw new Error(`導入の ${mode} が作れない`);
+    introPicks.push({ c: hit, mode });
+    prevI = hit.diff;
+  }
+  const introKeys = new Set(introPicks.map(({ c }) => `${c.n}:${boardKey(c.g, c.n)}`));
+  // 目標の難度は、全ワールドの候補の幅（W1 の 1 割目〜W8 の 9 割目）を一直線に結ぶ
+  const lo = prevI + 0.05;
+  const hiPool = pools[7]!;
+  const hi = hiPool[Math.floor(hiPool.length * 0.9)]!.diff;
+  const out: { name: string; n: number; levels: LevelDef[] }[] = [];
+  let prev = prevI;
+  for (let w = 0; w < WORLDS.length; w++) {
     const used = new Set<Cand>();
     const levels: LevelDef[] = [];
     let k0 = 0;
     if (w === 0) {
-      // 導入: 裏返しが要る面を先に決め、その手前に「回す面」「置くだけの面」を並べる
-      const flips = pool.filter((c) => suits('flip', c.bases));
-      let done = false;
-      for (const f of flips) {
-        const rots = pool.filter((c) => c !== f && c.diff < f.diff && suits('rot', c.bases));
-        const r = rots.at(-1);
-        const nn = r && pool.find((c) => c !== f && c !== r && c.diff < r.diff);
-        if (!r || !nn) continue;
-        for (const [k, c] of [nn, r, f].entries()) {
-          used.add(c);
-          levels.push(level(w, k, c));
-        }
-        prev = f.diff;
-        k0 = 3;
-        done = true;
-        break;
-      }
-      if (!done) throw new Error('導入の 3 面が作れない');
+      introPicks.forEach(({ c, mode }, k) => levels.push({ ...level(w, k, c), t: trayT(c, mode)! }));
+      k0 = 3;
     }
     for (let k = k0; k < PER_WORLD; k++) {
-      const mode = modeOf(w, k);
-      const ok = pool.filter((c) => !used.has(c) && c.diff > prev + 0.01 && suits(mode, c.bases));
+      const ok = pools[w]!.filter((c) => !used.has(c) && c.diff > prev + 0.01 && !(w === 0 && introKeys.has(`${c.n}:${boardKey(c.g, c.n)}`)));
       if (!ok.length) throw new Error(`W${w + 1}-${k + 1}: 候補が足りない`);
-      const target = 1.0 + (7.4 - 1.0) * ((w * PER_WORLD + k) / (WORLDS.length * PER_WORLD - 1));
+      const target = lo + (hi - lo) * ((w * PER_WORLD + k - 3) / (WORLDS.length * PER_WORLD - 4));
       const c = ok.reduce((a, b) => (Math.abs(b.diff - target) < Math.abs(a.diff - target) ? b : a));
       used.add(c);
       prev = c.diff;

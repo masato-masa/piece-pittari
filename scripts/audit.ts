@@ -3,14 +3,14 @@
 //   ・唯一解: 方式 A（若いマス優先の深さ優先）と方式 B（Algorithm X・同じ形の入れ替えを割り算で消す）が、どちらも「1」と数える。
 //   ・数え方の照合: でたらめな小さい盤 500 個で A と B が一致する（解 0・1・複数を混ぜる）。
 //   ・再現: シードから同じ盤・同じ指標が出る。トレイの最初の向きも再現できる。重複した盤（回転・裏返し込み）が無い。
-//   ・導入: 1-1 は置くだけ、1-2 は回すだけ、1-3 は裏返しが要る。
+//   ・導入: 1-1 は置くだけ、1-2 は回さないと解けない（回すだけで解ける）、1-3 は回すだけでは解けない（裏返しが要る）。導入 3 面はピース 2〜3 枚・モノミノなし。向きを制限した別のソルバーで確かめる。
 //   ・ヒント: ヒントだけで最後まで完走でき、置く手は必ず解のなか。まちがったピースがあればまずそれを指す。
 //   ・ランダム配置: でたらめ置きの成功率を測り直して、記録と同じ範囲か確かめる。
-//   ・難度: 面の順に厳密に上がる（ワールドの平均も上がる）。
+//   ・難度: 探索ノード数・でたらめ置きの通りにくさ・置き方の数・「ここしかない」マスの少なさ・行き詰まりの遅さ、の式が面の順に厳密に上がる（ワールドの平均も上がる）。
 import data from '../src/levels.json' with { type: 'json' };
 import { findHint } from '../src/hint.ts';
 import { cellsAt, cellsKey, freeKey, isChiral, normalize, parseLevel, placementsOf, rotCw, setKey, transform, type Cell, type LevelDef } from '../src/logic.ts';
-import { boardKey, candidate, diffOf, modeOf, PER_WORLD, trayT, TRIALS, WORLDS } from './gen-levels.ts';
+import { boardKey, candidate, diffOf, modeOf, PER_WORLD, solvableUnder, trayT, TRIALS, WORLDS } from './gen-levels.ts';
 import { buildProblem, countA, mulberry32, placeTotal, randomSuccess } from './solver.ts';
 import { countB } from './solver-b.ts';
 
@@ -88,9 +88,10 @@ for (const l of all) {
 
   // 再現
   const c = candidate(l.wi, l.seed);
-  ok(!!c && c.g === l.g && c.nodes === l.nodes && c.succ === l.succ && c.places === l.places && c.diff === l.diff, `${tag}: シードから同じ面が再現できない`);
-  if (c) ok(trayT(c.bases, modeOf(l.wi, l.k), l.seed) === l.t, `${tag}: トレイの最初の向きが再現できない`);
-  ok(diffOf(l.nodes, l.succ, l.places) === l.diff, `${tag}: 難度の式`);
+  ok(!!c && c.g === l.g && c.nodes === l.nodes && c.succ === l.succ && c.places === l.places && c.forced === l.forced && c.dead === l.dead && c.diff === l.diff, `${tag}: シードから同じ面が再現できない`);
+  if (c) ok(trayT(c, modeOf(l.wi, l.k)) === l.t, `${tag}: トレイの最初の向きが再現できない`);
+  const openN = Array.from(l.g).filter((ch) => ch !== '#').length;
+  ok(diffOf(l.nodes, l.succ, l.places, l.forced, openN, l.dead) === l.diff, `${tag}: 難度の式`);
 
   // 導入
   const need = P.pieces.map((p, i) => {
@@ -105,9 +106,19 @@ for (const l of all) {
     void i;
     return 'flip';
   });
-  if (l.id === '1-1') ok(need.every((x) => x === 'none'), '1-1: 回さなくても置けるはず');
-  if (l.id === '1-2') ok(need.includes('rot') && !need.includes('flip'), '1-2: 回すだけで置けるはず');
-  if (l.id === '1-3') ok(need.includes('flip') && P.pieces.some((p) => isChiral(p.sol.map((x) => [Math.floor(x / l.n), x % l.n] as Cell))), '1-3: 裏返しが要るはず');
+  // 導入 3 面: ピース 2〜3 枚・モノミノなしで、その操作をしないと解けない（回す・裏返すを制限したソルバーで確かめる）
+  const init = P.pieces.map((p) => p.orients[0]!);
+  const fixedOk = solvableUnder(l, init, 'fixed');
+  const rotOk = solvableUnder(l, init, 'rot');
+  const allOk = solvableUnder(l, init, 'all');
+  ok(allOk, `${tag}: 回す・裏返すを許しても解けない`);
+  if (l.wi === 0 && l.k < 3) {
+    ok(P.pieces.length >= 2 && P.pieces.length <= 3, `${tag}: 導入のピース数 ${P.pieces.length}`);
+    ok(P.pieces.every((p) => p.sol.length >= 2), `${tag}: 導入にモノミノがある`);
+  }
+  if (l.id === '1-1') ok(fixedOk && need.every((x) => x === 'none'), '1-1: 回さなくても置けるはず');
+  if (l.id === '1-2') ok(!fixedOk && rotOk && !need.includes('flip'), `1-2: 回さないと解けず、回すだけで解けるはず（そのまま ${fixedOk}・回す ${rotOk}）`);
+  if (l.id === '1-3') ok(!rotOk && allOk && need.includes('flip') && P.pieces.some((p) => isChiral(p.sol.map((x) => [Math.floor(x / l.n), x % l.n] as Cell))), `1-3: 回すだけでは解けず、裏返しが要るはず（回す ${rotOk}）`);
   // ふつうの面は、最初の向きがばらけている
   if (l.wi >= 1) ok(need.some((x) => x !== 'none'), `${tag}: 最初から全部そろっている`);
 }

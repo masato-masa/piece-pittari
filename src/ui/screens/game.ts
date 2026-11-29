@@ -1,8 +1,8 @@
 import { findHint, type Hint } from '../../hint.ts';
 import { getLevel, nextLevelId, parsedOf } from '../../levels.ts';
-import { cellsAt, cellsKey, flipH, normalize, rotCw, setKey, type Cell, type PieceDef } from '../../logic.ts';
+import { cellsAt, cellsKey, flipH, isChiral, normalize, rotCw, setKey, type Cell, type PieceDef } from '../../logic.ts';
 import { colorOf, pieceSvg } from '../art.ts';
-import { iconBack, iconGear, iconHelp, iconHint, iconReset, iconUndo } from '../icons.ts';
+import { iconBack, iconFlip, iconGear, iconHelp, iconHint, iconReset, iconUndo } from '../icons.ts';
 import { openHelpSheet, openSettingsSheet } from '../sheets.ts';
 import { sfx } from '../sfx.ts';
 import type { Deps } from '../types.ts';
@@ -13,7 +13,7 @@ const stars = (n: number): string => [0, 1, 2].map((i) => `<span class="star${i 
 const TUTORIAL: Record<string, string> = {
   '1-1': 'ピースを ドラッグして、ぼーどの あきマスに おこう',
   '1-2': 'ピースを タップすると まわるよ',
-  '1-3': 'ピースを ながおしすると うらがえるよ',
+  '1-3': 'このピースは ⇆ で うらがえそう',
 };
 
 interface At {
@@ -32,8 +32,9 @@ interface Snap {
   at: At | null;
 }
 
-const LONG_MS = 480;
 const MOVE_PX = 7;
+/** 調整用（?debug で書き換えて測る）。SNAP = 吸着する距離（マス）、LIFT = 指とピースのすきま（px） */
+const TUNE = { SNAP: 1.5, LIFT: 14 };
 
 export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () => void {
   const def = getLevel(levelId);
@@ -49,9 +50,12 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   const pieces: P[] = P0.pieces.map((d) => ({ def: d, oi: 0, at: null, el: document.createElement('div'), slot: { x: 0, y: 0, s: 0 } }));
   let hints = 0;
   let cleared = false;
+  let flipped = false;
   let disposed = false;
   const hist: Snap[][] = [];
   let hint: Hint | null = null;
+  /** いちばん最近さわったピース。⇆ ボタンはこのピースを裏返す */
+  let sel: P | null = null;
   let ghost: HTMLElement | null = null;
   const timers = new Set<number>();
   const later = (fn: () => void, ms: number): void => {
@@ -84,6 +88,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
       <p class="msg" aria-live="polite"></p>
       <div class="tray"></div>
       <footer class="footer tools">
+        <button class="tool flip-btn" type="button" aria-label="えらんだピースを うらがえす" disabled>${iconFlip()}</button>
         <button class="tool undo-btn" type="button" aria-label="ひとつもどす" disabled>${iconUndo()}</button>
         <button class="tool retry-btn" type="button" aria-label="やりなおし">${iconReset()}</button>
         <button class="tool hint-btn" type="button" aria-label="ヒント">${iconHint()}</button>
@@ -108,6 +113,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   const trayEl = q('.tray');
   const msgEl = q('.msg');
   const undoBtn = q<HTMLButtonElement>('.undo-btn');
+  const flipBtn = q<HTMLButtonElement>('.flip-btn');
   const cellEls = Array.from(boardEl.querySelectorAll<HTMLElement>('.cell'));
   if (!next) q('.next-btn').setAttribute('hidden', '');
 
@@ -140,7 +146,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   const layout = (): void => {
     const W = boardWrap.clientWidth;
     const H = boardWrap.clientHeight;
-    const pad = 6;
+    const pad = 4;
     bc = Math.max(12, Math.floor(Math.min((W - 2 * pad) / n, (H - 2 * pad) / n, 58)));
     boardEl.style.width = `${n * bc + 2 * pad}px`;
     boardEl.style.height = `${n * bc + 2 * pad}px`;
@@ -267,6 +273,9 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     q('.hints').textContent = String(hints);
     q('.hints-stat').hidden = hints === 0;
     undoBtn.disabled = hist.length === 0 || cleared;
+    flipBtn.disabled = cleared || !sel || !isChiral(shapeOf(sel));
+    flipBtn.classList.toggle('nudge', level.id === '1-3' && !flipBtn.disabled && !flipped);
+    pieces.forEach((p) => p.el.classList.toggle('sel', p === sel && !cleared));
     pieces.forEach((p) => {
       p.el.classList.toggle('on-board', !!p.at);
     });
@@ -328,6 +337,8 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     screen.appendChild(p.el);
   }
   restore();
+  // 1-3 は、裏返しが要るピースを最初から選んでおく（⇆ がすぐ押せる）
+  if (level.id === '1-3') sel = pieces.find((p) => Number(level.t[p.def.index]) >= 4 && p.oi === 0) ?? null;
   idleMsg();
   layout();
   refresh();
@@ -402,8 +413,6 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     gx: number;
     gy: number;
     started: boolean;
-    long: boolean;
-    timer: number;
     snap: At | null;
   }
   let drag: Drag | null = null;
@@ -430,7 +439,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
         }
       }
     }
-    return best && bd <= 1.15 ? best : null;
+    return best && bd <= TUNE.SNAP ? best : null;
   };
 
   const showSnap = (p: P, at: At | null): void => {
@@ -450,13 +459,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     ev.preventDefault();
     const pos = pointerPos(ev);
     p.el.setPointerCapture(ev.pointerId);
-    const d: Drag = { p, id: ev.pointerId, sx: pos.x, sy: pos.y, gx: 0, gy: 0, started: false, long: false, timer: 0, snap: null };
-    d.timer = window.setTimeout(() => {
-      if (!drag || drag.started) return;
-      drag.long = true;
-      spin(p, 'flip');
-    }, LONG_MS);
-    drag = d;
+    drag = { p, id: ev.pointerId, sx: pos.x, sy: pos.y, gx: 0, gy: 0, started: false, snap: null };
   };
 
   const onMove = (ev: PointerEvent): void => {
@@ -465,17 +468,17 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     const pos = pointerPos(ev);
     if (!d.started) {
       if (Math.hypot(pos.x - d.sx, pos.y - d.sy) < MOVE_PX) return;
-      window.clearTimeout(d.timer);
       d.started = true;
       const p = d.p;
       clearHint();
+      sel = p;
       const { w, h } = dims(p);
       if (p.at) {
         d.gx = d.sx - (bx + p.at.c * bc);
-        d.gy = d.sy - (by + p.at.r * bc) + 16;
+        d.gy = d.sy - (by + p.at.r * bc) + TUNE.LIFT + 2;
       } else {
         d.gx = (w * bc) / 2;
-        d.gy = h * bc + 14;
+        d.gy = h * bc + TUNE.LIFT;
       }
       p.el.classList.remove('anim', 'springy', 'hop');
       p.el.classList.add('drag', 'lift');
@@ -498,7 +501,6 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   const onUp = (ev: PointerEvent): void => {
     const d = drag;
     if (!d || ev.pointerId !== d.id) return;
-    window.clearTimeout(d.timer);
     drag = null;
     const p = d.p;
     try {
@@ -507,7 +509,10 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
       /* 無視 */
     }
     if (!d.started) {
-      if (!d.long && ev.type === 'pointerup') spin(p, 'rot');
+      if (ev.type === 'pointerup') {
+        sel = p;
+        spin(p, 'rot');
+      }
       return;
     }
     showSnap(p, null);
@@ -608,7 +613,12 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     if (t.closest('.back-btn')) deps.go({ screen: 'select' });
     else if (t.closest('.help-btn')) openHelpSheet();
     else if (t.closest('.settings-btn')) openSettingsSheet();
-    else if (t.closest('.undo-btn')) doUndo();
+    else if (t.closest('.flip-btn')) {
+      if (sel && !cleared) {
+        flipped = true;
+        spin(sel, 'flip');
+      }
+    } else if (t.closest('.undo-btn')) doUndo();
     else if (t.closest('.retry-btn')) doReset();
     else if (t.closest('.hint-btn')) doHint();
     else if (t.closest('.next-btn') && next) deps.go({ screen: 'play', levelId: next });
@@ -632,8 +642,14 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     (window as unknown as Record<string, unknown>).__game = {
       pieces,
       level,
+      TUNE,
       layout: () => ({ bc, bx, by, ts }),
       solve: () => P0.pieces.map((d) => d.sol),
+      orient: (i: number, oi: number) => {
+        pieces[i]!.oi = oi;
+        drawPiece(pieces[i]!);
+        placeAll(false);
+      },
       setKey,
     };
   }
@@ -643,7 +659,6 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     ro.disconnect();
     timers.forEach((t) => window.clearTimeout(t));
     window.clearTimeout(msgTimer);
-    if (drag) window.clearTimeout(drag.timer);
     root.removeEventListener('click', onClick);
     document.removeEventListener('keydown', onKey);
     pieces.forEach((p) => p.el.remove());

@@ -45,6 +45,10 @@ export const iconGear = (): string =>
 const TOOL = (body: string): string =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
+/** うらがえす（左右の矢印） */
+export const iconFlip = (): string =>
+  TOOL('<path d="M4 8 H19" /><path d="M15.5 4.5 L19 8 L15.5 11.5" /><path d="M20 16 H5" /><path d="M8.5 12.5 L5 16 L8.5 19.5" />');
+
 /** えんぴつ（メモ） */
 export const iconPencil = (): string =>
   TOOL('<path d="M4.5 19.5 L5.6 15 L16.2 4.4 a1.9 1.9 0 0 1 2.7 0 l.7.7 a1.9 1.9 0 0 1 0 2.7 L9 18.4 Z" /><path d="M14.2 6.4 l3.4 3.4" />');

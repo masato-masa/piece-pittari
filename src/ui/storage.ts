@@ -2,9 +2,9 @@ import { ALL_LEVELS } from '../levels.ts';
 import { starsOf } from '../logic.ts';
 
 // 他のゲームと被らない接頭辞（pieceppittari:）。クリア・★は面の番号（1-1〜8-5）に付く。
-// 途中のようす（KEY_SAVE）は盤そのものなので、面を作り直したら v を上げて捨てる。
+// 途中のようす（KEY_SAVE）は盤そのものなので、面を作り直したら v を上げて捨てる（v2: 2026-11-29 に面を作り直した。★の記録は面番号に付くので残す）。
 const KEY = 'pieceppittari:v1';
-const KEY_SAVE = 'pieceppittari:save:v1';
+const KEY_SAVE = 'pieceppittari:save:v2';
 type Rec = { stars: 1 | 2 | 3 };
 /** 途中のようす。s = ピースごとの「向き.行.列」（置いていなければ「向き」だけ）を ; でつないだもの、h = ヒントの回数。 */
 export interface Saved {
